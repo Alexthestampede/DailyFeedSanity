@@ -1396,14 +1396,15 @@ def select_decision_model(config):
             return None
         print(f"Saved '{selected}' untested - it will fail gracefully at runtime if invalid.")
 
-    # Drop threshold: false drops hide real articles, missed drops only cost
-    # one extra summary, so lean high.
+    # Drop threshold: lower = more ads dropped early (fewer summaries), but a
+    # false drop hides a real article. Default 0.90; raise toward 0.97 if the
+    # pre-filtered section shows real articles.
     current_drop = config.get("decision_ad_drop_threshold")
-    current_drop_str = f"{current_drop}" if current_drop is not None else "0.97"
+    current_drop_str = f"{current_drop}" if current_drop is not None else "0.90"
     print("\nDrop threshold: articles with ad probability at or above this are")
-    print("skipped entirely. Event/promotional-sounding news can score ~0.91,")
-    print("so keep this high - a false drop loses a real article, a missed")
-    print("drop only costs one unnecessary summary.")
+    print("skipped entirely (0.90 = default). Raise toward 0.97 if the")
+    print("pre-filtered section ever shows real articles - a false drop hides")
+    print("a real article, a missed drop only costs one unnecessary summary.")
     drop_raw = get_input(
         "Drop threshold (0.5-1.0, higher = more conservative)",
         default=current_drop_str,
@@ -1736,7 +1737,7 @@ def first_run_setup() -> Optional[Dict]:
     config["request_timeout"] = 30  # Seconds; AI generation uses 3x this value
     config["decision_model"] = ""  # Disabled: verdicts from the main model's JSON
     config["decision_base_url"] = ""  # Empty: decider runs on the main server
-    config["decision_ad_drop_threshold"] = 0.97  # Conservative: false drops hide real articles
+    config["decision_ad_drop_threshold"] = 0.9  # Ads dropped pre-filter; raise to 0.97 if too aggressive
 
     # Save configuration
     if save_config(config):

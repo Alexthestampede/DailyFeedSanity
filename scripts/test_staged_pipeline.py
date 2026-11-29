@@ -267,19 +267,23 @@ def main():
     results4 = summarizer4.batch_process([feed_data(entries4)])
     check("extraction failure handled", sum(1 for r in results4 if not r.get('success')), 2)
 
-    # Case 4b: conservative default threshold (0.97) must NOT drop the
-    # Florence-festival-style false positive (p=0.913); a blatant ad (0.99) drops
+    # Case 4b: threshold behavior at the configured value - 0.913 event news
+    # drops at 0.90 (user's preferred default) but is kept at a raised 0.97
     probe_cases = {
-        0: {'ad_probability': 0.913, 'clickbait_probability': 0.068},  # keep!
-        1: {'ad_probability': 0.990, 'clickbait_probability': 0.05},   # drop
+        0: {'ad_probability': 0.913, 'clickbait_probability': 0.068},
+        1: {'ad_probability': 0.990, 'clickbait_probability': 0.05},
     }
-    summarizer4b = build_summarizer(probe_cases, drop_threshold=0.97)
+    summarizer4b = build_summarizer(probe_cases, drop_threshold=0.9)
     results4b = summarizer4b.batch_process(
         [feed_data([make_entry(0), make_entry(1)])])
-    dropped = [r for r in results4b if r.get('prefiltered')]
-    kept = [r for r in results4b if r.get('success') and r.get('summary')]
-    check("0.913 event news kept at 0.97 threshold", len(dropped), 1)
-    check("0.990 pure ad still dropped", len(kept), 1)
+    dropped_at_default = len([r for r in results4b if r.get('prefiltered')])
+    check("both ads dropped at default 0.90", dropped_at_default, 2)
+
+    summarizer4c = build_summarizer(probe_cases, drop_threshold=0.97)
+    results4c = summarizer4c.batch_process(
+        [feed_data([make_entry(0), make_entry(1)])])
+    dropped_at_raised = len([r for r in results4c if r.get('prefiltered')])
+    check("0.913 kept when threshold raised to 0.97", dropped_at_raised, 1)
 
     # Case 5: multi-feed GLOBAL staging - every probe (all feeds) completes
     # before the first generative call of ANY feed. Per-feed staging would
