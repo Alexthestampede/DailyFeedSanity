@@ -2,7 +2,8 @@
 Base Ollama client for RSS Feed Processor
 """
 
-from typing import Any, Dict, List, Optional
+import time
+from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
@@ -11,6 +12,10 @@ from ...utils.logging_config import get_logger
 from ...utils.response_cleaner import clean_response
 
 logger = get_logger(__name__.replace("modulle.providers.", ""))
+
+# /api/show metadata cache: (base_url, model) -> (fetched_at, info)
+_MODEL_INFO_CACHE: Dict[Tuple[str, str], Tuple[float, Dict[str, Any]]] = {}
+_MODEL_INFO_TTL = 300  # seconds
 
 
 class OllamaClient:
@@ -102,9 +107,7 @@ class OllamaClient:
                 headers=self._headers,
             )
             if not response.ok:
-                logger.warning(
-                    f"Failed to unload model {model}: HTTP {response.status_code}"
-                )
+                logger.warning(f"Failed to unload model {model}: HTTP {response.status_code}")
                 return False
             data = response.json()
             if data.get("done_reason") == "unload" or data.get("done"):
@@ -119,7 +122,95 @@ class OllamaClient:
             logger.warning(f"Unexpected error unloading model {model}: {e}")
             return False
 
-    def generate(self, model, prompt, system=None, temperature=0.3, images=None):
+    def model_info(self, model: str) -> Dict[str, Any]:
+        """
+        Return model metadata from Ollama's /api/show.
+
+        Results are cached for 5 minutes per (server, model). On error an
+        empty dict is returned.
+
+        Returns:
+            Dict with keys:
+                - 'context_length': max context window in tokens, or None
+                - 'family': model family (e.g. 'qwen35')
+                - 'parameter_size': e.g. '4B'
+                - 'quantization': e.g. 'Q4_K_M'
+                - 'capabilities': e.g. ['completion', 'tools', 'vision']
+        """
+        cache_key = (self.base_url, model)
+        now = time.time()
+        cached = _MODEL_INFO_CACHE.get(cache_key)
+        if cached and now - cached[0] < _MODEL_INFO_TTL:
+            return dict(cached[1])
+
+        try:
+            response = requests.post(
+                f"{self.api_url}/show",
+                json={"model": model, "verbose": False},
+                timeout=self.request_timeout,
+                headers=self._headers,
+            )
+            if not response.ok:
+                logger.error(f"Ollama show failed: {_error_message(response)}")
+                return {}
+            payload = response.json()
+        except requests.exceptions.RequestException as e:
+            logger.error(f"Failed to read model info for {model}: {e}")
+            return {}
+        except Exception as e:
+            logger.error(f"Unexpected error reading model info: {e}")
+            return {}
+
+        # Context length is stored under family-specific keys such as
+        # 'qwen35.context_length'; take the largest value present.
+        model_info = payload.get("model_info") or {}
+        context = 0
+        for key, value in model_info.items():
+            if key.endswith("context_length") and isinstance(value, (int, float)):
+                context = max(context, int(value))
+
+        details = payload.get("details") or {}
+        info = {
+            "context_length": context or None,
+            "family": details.get("family") or "",
+            "parameter_size": details.get("parameter_size") or "",
+            "quantization": details.get("quantization_level") or "",
+            "capabilities": payload.get("capabilities") or [],
+        }
+        _MODEL_INFO_CACHE[cache_key] = (now, info)
+        logger.debug(
+            f"Model info for {model}: context={info['context_length']}, "
+            f"capabilities={info['capabilities']}"
+        )
+        return dict(info)
+
+    def context_length(self, model: str) -> Optional[int]:
+        """
+        Return a model's maximum context window in tokens, or None if unknown.
+
+        Use this to pick a sane ``num_ctx`` instead of guessing:
+
+            >>> ctx = client.context_length("qwen3.5:4b") or 8192
+        """
+        return self.model_info(model).get("context_length")
+
+    def generate(
+        self,
+        model,
+        prompt,
+        system=None,
+        temperature=0.3,
+        images=None,
+        keep_alive=None,
+        think=None,
+        num_predict=None,
+        repeat_penalty=None,
+        stop=None,
+        num_ctx=None,
+        top_p=None,
+        top_k=None,
+        repeat_last_n=None,
+    ):
         """
         Generate text using Ollama.
 
@@ -129,6 +220,22 @@ class OllamaClient:
             system: System prompt (optional)
             temperature: Generation temperature
             images: List of base64-encoded images (for vision models)
+            keep_alive: How long the model stays loaded (e.g. "30m"). Ollama
+                unloads after 5 minutes idle, so without this every call after
+                a pause pays a full cold start.
+            think: False disables reasoning output on models that support it;
+                Ollama ignores it for models that do not.
+            num_predict: Cap on generated tokens. Without a cap a looping model
+                can echo the whole context back.
+            repeat_penalty: Sampling repetition penalty.
+            stop: Optional list of stop sequences.
+            num_ctx: Context window size (tokens). Sets how much prompt +
+                history the model can see; Ollama's default is often too
+                small (2048/4096) for long prompts.
+            top_p: Nucleus sampling probability (e.g. 0.9).
+            top_k: Top-k sampling cutoff (e.g. 40).
+            repeat_last_n: How many recent tokens the repetition penalty
+                looks back over (e.g. 512).
 
         Returns:
             Generated text, or None on error
@@ -141,11 +248,31 @@ class OllamaClient:
                 "options": {"temperature": temperature},
             }
 
+            if num_predict is not None:
+                payload["options"]["num_predict"] = int(num_predict)
+            if repeat_penalty is not None:
+                payload["options"]["repeat_penalty"] = float(repeat_penalty)
+            if stop:
+                payload["options"]["stop"] = list(stop)
+            if num_ctx is not None:
+                payload["options"]["num_ctx"] = int(num_ctx)
+            if top_p is not None:
+                payload["options"]["top_p"] = float(top_p)
+            if top_k is not None:
+                payload["options"]["top_k"] = int(top_k)
+            if repeat_last_n is not None:
+                payload["options"]["repeat_last_n"] = int(repeat_last_n)
+
             if system:
                 payload["system"] = system
 
             if images:
                 payload["images"] = images
+
+            if keep_alive:
+                payload["keep_alive"] = keep_alive
+            if think is not None:
+                payload["think"] = think
 
             logger.debug(f"Sending request to Ollama model: {model}")
             response = requests.post(
@@ -178,7 +305,20 @@ class OllamaClient:
             logger.error(f"Unexpected error in Ollama generation: {e}")
             return None
 
-    def chat(self, model, messages, temperature=0.3):
+    def chat(
+        self,
+        model,
+        messages,
+        temperature=0.3,
+        keep_alive=None,
+        think=None,
+        num_predict=None,
+        repeat_penalty=None,
+        num_ctx=None,
+        top_p=None,
+        top_k=None,
+        repeat_last_n=None,
+    ):
         """
         Chat using Ollama chat API.
 
@@ -186,6 +326,15 @@ class OllamaClient:
             model: Model name to use
             messages: List of message dicts with 'role' and 'content'
             temperature: Generation temperature
+            keep_alive: How long the model stays loaded (e.g. "30m")
+            think: False disables reasoning output on supported models
+            num_predict: Cap on generated tokens (loop protection)
+            repeat_penalty: Sampling repetition penalty
+            num_ctx: Context window size (tokens)
+            top_p: Nucleus sampling probability (e.g. 0.9)
+            top_k: Top-k sampling cutoff (e.g. 40)
+            repeat_last_n: Tokens considered by the repetition penalty
+                (e.g. 512)
 
         Returns:
             Generated response, or None on error
@@ -197,6 +346,24 @@ class OllamaClient:
                 "stream": False,
                 "options": {"temperature": temperature},
             }
+
+            if num_predict is not None:
+                payload["options"]["num_predict"] = int(num_predict)
+            if repeat_penalty is not None:
+                payload["options"]["repeat_penalty"] = float(repeat_penalty)
+            if num_ctx is not None:
+                payload["options"]["num_ctx"] = int(num_ctx)
+            if top_p is not None:
+                payload["options"]["top_p"] = float(top_p)
+            if top_k is not None:
+                payload["options"]["top_k"] = int(top_k)
+            if repeat_last_n is not None:
+                payload["options"]["repeat_last_n"] = int(repeat_last_n)
+
+            if keep_alive:
+                payload["keep_alive"] = keep_alive
+            if think is not None:
+                payload["think"] = think
 
             logger.debug(f"Sending chat request to Ollama model: {model}")
             response = requests.post(

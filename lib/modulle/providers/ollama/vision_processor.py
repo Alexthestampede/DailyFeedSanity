@@ -55,6 +55,13 @@ class OllamaVisionProcessor(BaseVisionProcessor):
         prompt: str,
         temperature: float = DEFAULT_TEMPERATURE,
         max_tokens: Optional[int] = None,
+        keep_alive: Optional[str] = None,
+        think: Optional[bool] = None,
+        system_prompt: Optional[str] = None,
+        num_ctx: Optional[int] = None,
+        top_p: Optional[float] = None,
+        top_k: Optional[int] = None,
+        repeat_last_n: Optional[int] = None,
     ) -> Optional[str]:
         """
         Analyze an image with a custom prompt using Ollama.
@@ -85,14 +92,33 @@ class OllamaVisionProcessor(BaseVisionProcessor):
             image_data: Base64-encoded image data
             prompt: Instruction describing what to analyze
             temperature: Sampling temperature (0.0=deterministic, 1.0=creative)
-            max_tokens: Maximum tokens to generate (optional)
+            max_tokens: Maximum tokens to generate (optional, passed as num_predict)
+            keep_alive: How long the model stays loaded (e.g. "30m")
+            think: False disables reasoning output on supported models
+            system_prompt: System prompt; use this for long instructions so
+                small instruct models follow them instead of continuing them
+            num_ctx: Context window size in tokens (e.g. 8192)
+            top_p: Nucleus sampling probability (e.g. 0.9)
+            top_k: Top-k sampling cutoff (e.g. 40)
+            repeat_last_n: Tokens considered by the repetition penalty (e.g. 512)
 
         Returns:
             Analysis result as text string, or None on error
         """
         try:
             response = self.client.generate(
-                model=self.model, prompt=prompt, temperature=temperature, images=[image_data]
+                model=self.model,
+                prompt=prompt,
+                temperature=temperature,
+                images=[image_data],
+                keep_alive=keep_alive,
+                think=think,
+                system=system_prompt,
+                num_predict=max_tokens,
+                num_ctx=num_ctx,
+                top_p=top_p,
+                top_k=top_k,
+                repeat_last_n=repeat_last_n,
             )
 
             if not response:
