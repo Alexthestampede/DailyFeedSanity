@@ -226,12 +226,32 @@ def create_ai_client() -> Tuple[
             logger.warning(
                 "Invalid decision_ad_drop_threshold in config; using default"
             )
+    # Optional per-model generation options (Ollama): disable thinking
+    # output and/or cap the context window. Empty dict = model defaults.
+    model_options = {}
+    if user_config:
+        if user_config.get("text_think") is not None:
+            model_options["think"] = bool(user_config["text_think"])
+        num_ctx = user_config.get("text_num_ctx")
+        if num_ctx is not None:
+            try:
+                num_ctx_int = int(num_ctx)
+                if num_ctx_int >= 512:
+                    model_options["num_ctx"] = num_ctx_int
+                else:
+                    logger.warning(
+                        f"text_num_ctx {num_ctx_int} is too small (<512); ignoring"
+                    )
+            except (TypeError, ValueError):
+                logger.warning(f"Invalid text_num_ctx {num_ctx!r}; ignoring")
+
     domain_text = DomainTextProcessor(
         text_proc,
         enable_ad_detection=user_config.get("enable_ad_detection", True),
         decision_client=decision_client,
         decision_model=decision_model,
         decision_drop_threshold=decision_drop_threshold,
+        model_options=model_options,
     )
     domain_vision = DomainVisionProcessor(vision_proc) if vision_proc else None
 
@@ -302,6 +322,18 @@ def create_ai_client_with_fallback() -> Tuple[
                     else:
                         fallback_decision_client = client
 
+                fallback_model_options = {}
+                if user_config:
+                    if user_config.get("text_think") is not None:
+                        fallback_model_options["think"] = bool(user_config["text_think"])
+                    try:
+                        if user_config.get("text_num_ctx") is not None:
+                            fallback_model_options["num_ctx"] = int(
+                                user_config["text_num_ctx"]
+                            )
+                    except (TypeError, ValueError):
+                        pass
+
                 domain_text = DomainTextProcessor(
                     text_proc,
                     enable_ad_detection=user_config.get("enable_ad_detection", True)
@@ -315,6 +347,7 @@ def create_ai_client_with_fallback() -> Tuple[
                         and user_config.get("decision_ad_drop_threshold") is not None
                         else None
                     ),
+                    model_options=fallback_model_options,
                 )
                 domain_vision = (
                     DomainVisionProcessor(vision_proc) if vision_proc else None

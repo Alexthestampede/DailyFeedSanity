@@ -1068,6 +1068,14 @@ def display_config_summary(config: Dict):
     print(f"Vision Model: {config.get('vision_model', 'Not configured (optional)')}")
     print(f"Request Timeout: {config.get('request_timeout', 30)}s "
           f"(AI generation: {config.get('request_timeout', 30) * 3}s)")
+    think_val = config.get("text_think")
+    ctx_val = config.get("text_num_ctx")
+    opts = []
+    if think_val is not None:
+        opts.append(f"think={'on' if think_val else 'off'}")
+    if ctx_val:
+        opts.append(f"ctx={ctx_val}")
+    print(f"Model Options: {', '.join(opts) if opts else '(model defaults)'}")
     decision_model = config.get("decision_model") or ""
     decision_url = config.get("decision_base_url") or ""
     if decision_model:
@@ -1445,6 +1453,63 @@ def _run_decision_model_option(config):
     print(f"Drop threshold: {threshold}")
 
 
+def _run_model_options_option(config):
+    """
+    Handler for wizard option [17]: thinking control and context window cap.
+
+    Both are optional and only affect Ollama generation calls; if the model
+    rejects them the pipeline retries without them automatically.
+    """
+    print("\nModel options (optional, applied to Ollama generation calls):")
+
+    # Thinking output
+    current_think = config.get("text_think")
+    if current_think is None:
+        think_state = "model default"
+    elif current_think:
+        think_state = "enabled/forced on"
+    else:
+        think_state = "disabled (think=false)"
+
+    print(f"\nThinking output: {think_state}")
+    print("Disabling thinking can cut response time and tokens on models that")
+    print("emit chain-of-thought (Qwen3, Ornith, Nemotron...). Models that don't")
+    print("support the flag simply behave normally.")
+    if get_yes_no("Disable thinking output? (n = keep model default)", default=False):
+        config["text_think"] = False
+        print("Thinking disabled (text_think = false).")
+    else:
+        if config.pop("text_think", None) is not None:
+            print("Thinking: reverted to model default.")
+        else:
+            print("Thinking: unchanged (model default).")
+
+    # Context window cap
+    current_ctx = config.get("text_num_ctx")
+    print(f"\nContext window: {current_ctx if current_ctx else 'model default'}")
+    print("Capping the context (e.g. 8192) can keep a large model fully in VRAM.")
+    print("Summarization prompts need roughly 3-4k tokens; blank = model default.")
+    ctx_raw = get_input(
+        "Context window in tokens (blank = model default)",
+        default=str(current_ctx) if current_ctx else "",
+    ).strip()
+    if not ctx_raw:
+        if config.pop("text_num_ctx", None) is not None:
+            print("Context window: reverted to model default.")
+    else:
+        try:
+            ctx_val = int(ctx_raw)
+            if ctx_val < 512:
+                print("Context window must be at least 512 tokens; unchanged.")
+            else:
+                config["text_num_ctx"] = ctx_val
+                print(f"Context window: {ctx_val} tokens.")
+        except ValueError:
+            print(f"Invalid number '{ctx_raw}'; unchanged.")
+
+    save_config(config)
+
+
 def interactive_menu(config: Dict):
     """
     Display interactive menu for managing configuration.
@@ -1473,10 +1538,11 @@ def interactive_menu(config: Dict):
         print(" [14] Toggle ad detection")
         print(" [15] Set request timeout")
         print(" [16] Set decision model (two-stage verdicts)")
-        print(" [17] Exit")
+        print(" [17] Model options (thinking / context window)")
+        print(" [18] Exit")
         print()
 
-        choice = input("Select option [1-17]: ").strip()
+        choice = input("Select option [1-18]: ").strip()
 
         if choice == "1":
             # Change AI provider (requires full reconfiguration)
@@ -1673,12 +1739,17 @@ def interactive_menu(config: Dict):
             input("Press Enter to continue...")
 
         elif choice == "17":
+            # Model options: thinking control and context window cap
+            _run_model_options_option(config)
+            input("Press Enter to continue...")
+
+        elif choice == "18":
             # Exit
             print("\nExiting configuration wizard.")
             break
 
         else:
-            print("\nInvalid option. Please select 1-17.")
+            print("\nInvalid option. Please select 1-18.")
             input("Press Enter to continue...")
 
 
@@ -1738,6 +1809,9 @@ def first_run_setup() -> Optional[Dict]:
     config["decision_model"] = ""  # Disabled: verdicts from the main model's JSON
     config["decision_base_url"] = ""  # Empty: decider runs on the main server
     config["decision_ad_drop_threshold"] = 0.9  # Ads dropped pre-filter; raise to 0.97 if too aggressive
+    # Optional Ollama generation options (unset = model defaults):
+    #   config["text_think"] = False    # disable thinking output
+    #   config["text_num_ctx"] = 8192   # cap context window
 
     # Save configuration
     if save_config(config):

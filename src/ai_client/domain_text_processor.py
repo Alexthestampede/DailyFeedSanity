@@ -44,7 +44,8 @@ class DomainTextProcessor:
 
     def __init__(self, text_processor, enable_ad_detection=True,
                  decision_client=None, decision_model=None,
-                 decision_threshold=None, decision_drop_threshold=None):
+                 decision_threshold=None, decision_drop_threshold=None,
+                 model_options=None):
         """
         Initialize domain text processor.
 
@@ -61,6 +62,9 @@ class DomainTextProcessor:
             decision_drop_threshold: Probability of 'ad' at or above which an
                 article is dropped before summarization (default from config;
                 conservative - false drops are worse than missed drops)
+            model_options: Optional dict of per-call generation options
+                forwarded to the processor (e.g. {'think': False,
+                'num_ctx': 8192}); empty means model defaults.
         """
         self.processor = text_processor
         self.current_date = datetime.now().strftime("%Y-%m-%d")
@@ -75,6 +79,9 @@ class DomainTextProcessor:
             decision_drop_threshold if decision_drop_threshold is not None
             else DECISION_AD_DROP_THRESHOLD
         )
+        self.model_options = dict(model_options or {})
+        if self.model_options:
+            logger.info(f"Model options: {self.model_options}")
 
     def generate(self, prompt, system_prompt=None, temperature=0.7, max_tokens=None):
         """
@@ -92,6 +99,50 @@ class DomainTextProcessor:
         Returns:
             Generated text string, or None on error
         """
+        return self.processor.generate(
+            prompt=prompt,
+            system_prompt=system_prompt,
+            temperature=temperature,
+            max_tokens=max_tokens,
+        )
+
+    def _gen(self, prompt, system_prompt=None, temperature=0.7, max_tokens=None):
+        """
+        Generate text, applying the configured per-model options.
+
+        Optional model options (`text_think`, `text_num_ctx` in .config.json)
+        are forwarded to processors that support them (Ollama). If the call
+        fails while options are set, retries once without them so an
+        unsupported model/flag degrades gracefully instead of losing articles.
+
+        Args:
+            prompt: User prompt
+            system_prompt: System prompt (optional)
+            temperature: Sampling temperature
+            max_tokens: Maximum tokens (optional)
+
+        Returns:
+            Generated text string, or None on error
+        """
+        if self.model_options:
+            try:
+                response = self.processor.generate(
+                    prompt=prompt,
+                    system_prompt=system_prompt,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    **self.model_options,
+                )
+            except TypeError:
+                # Processor doesn't accept these kwargs (non-Ollama provider)
+                logger.debug("Processor rejected model options; using defaults")
+                response = None
+            if response:
+                return response
+            logger.warning(
+                f"Generation with model options {self.model_options} produced no "
+                "output; retrying without them"
+            )
         return self.processor.generate(
             prompt=prompt,
             system_prompt=system_prompt,
@@ -132,7 +183,7 @@ class DomainTextProcessor:
         user_prompt = f"Title: {title}\n\nExcerpt: {excerpt}\n\nIs this clickbait?"
 
         try:
-            response = self.processor.generate(
+            response = self._gen(
                 prompt=user_prompt,
                 system_prompt=system_prompt,
                 temperature=CLICKBAIT_DETECTION_TEMPERATURE,
@@ -185,7 +236,7 @@ class DomainTextProcessor:
         user_prompt = f"Title: {title}\n\nExcerpt: {excerpt}\n\nIs this an advertisement or sponsored content?"
 
         try:
-            response = self.processor.generate(
+            response = self._gen(
                 prompt=user_prompt,
                 system_prompt=system_prompt,
                 temperature=AD_DETECTION_TEMPERATURE,
@@ -475,7 +526,7 @@ class DomainTextProcessor:
         user_prompt = f"IMPORTANT: You MUST respond in {language}. Summarize the following article:\n\n{text[:10000]}"
 
         try:
-            summary = self.processor.generate(
+            summary = self._gen(
                 prompt=user_prompt,
                 system_prompt=system_prompt,
                 temperature=TEXT_SUMMARY_TEMPERATURE,
@@ -593,7 +644,7 @@ class DomainTextProcessor:
 
         try:
             logger.info(f"Generating summary + verdicts in one call (language: {language})")
-            raw = self.processor.generate(
+            raw = self._gen(
                 prompt=user_prompt,
                 system_prompt=system_prompt,
                 temperature=TEXT_SUMMARY_TEMPERATURE,
@@ -765,7 +816,7 @@ class DomainTextProcessor:
         user_prompt = f"IMPORTANT: You MUST respond in {language}. Generate a headline for this summary:\n\n{summary}"
 
         try:
-            title = self.processor.generate(
+            title = self._gen(
                 prompt=user_prompt,
                 system_prompt=system_prompt,
                 temperature=TEXT_TITLE_TEMPERATURE,
